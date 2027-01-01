@@ -25,7 +25,7 @@ const SOURCES = { index: 'Our own index (every title)', wikipedia: 'Latest relea
 // Rules that narrow a source into a list of our own, e.g. "popular series from
 // the last two years" or "top rated Korean-language thrillers".
 const FILTERS = {
-  sinceYears: [0, 1, 2, 3, 5, 10, 15, 20, 30],   // 0 = any year; 2 = this year and last year
+  sinceYears: [0, 1, 2, 3, 5, 10, 15, 20, 30],   // 0 = any year; 2 = this year and last year (see firstYearOf)
   minRating: [0, 6, 6.5, 7, 7.5, 8],        // IMDb rating; unrated titles are dropped when above 0
   maxRating: [0, 5, 6, 6.5, 7, 7.5, 8, 8.5, 9],   // 0 = no upper limit. 9 is useful with few votes: scores above it are rarely genuine
   runtimeMin: [0, 60, 90, 120],             // minutes; titles with no known runtime are dropped when set
@@ -122,6 +122,11 @@ function normalise(def) {
     sort: pick(def.sort, Object.keys(FILTERS.sort), 'source')
   };
 }
+// The first year a "last N years" rule takes in. Years are calendar years, so on 1 January "last 2 years" fell to one
+// year and a day, and those rows lost a year of titles overnight (2027: 1,600 of them). So from January to June
+// the year before counts too (v1.96.0). "This year only" has its own way: needsLastYear.
+const firstYearOf = (sinceYears, now = new Date()) => now.getFullYear() - sinceYears + 1 - (sinceYears > 1 && now.getMonth() < 6 ? 1 : 0);
+
 const hasRules = d => Boolean(d.sinceYears || d.yearFrom || d.yearTo || d.minRating || d.maxRating || d.includeGenres.length ||
   d.excludeGenres.length || d.country || d.excludeCountries.length || d.runtimeMin || d.runtimeMax || d.excludeMyRows || d.sort !== 'source');
 
@@ -220,7 +225,7 @@ async function indexFilter(d, exclude = new Set()) {
   // yearly lists know them. Where the row covers ten years or fewer, add those lists.
   if (inLanguage && titleIndex.WIKIPEDIA_LANGUAGES.includes(d.language) && d.type === 'movie') {
     const thisYear = new Date().getFullYear();
-    const from = Math.max(d.yearFrom || 0, d.sinceYears ? thisYear - d.sinceYears + 1 : 0);
+    const from = Math.max(d.yearFrom || 0, d.sinceYears ? firstYearOf(d.sinceYears) : 0);
     const to = Math.min(d.yearTo || thisYear, thisYear);
     if (from && to - from < 10) {
       inLanguage = new Set(inLanguage);
@@ -242,7 +247,7 @@ async function indexFilter(d, exclude = new Set()) {
     for (const p of wanted) for (const id of await titleIndex.wikidataSet('platform', p)) onPlatform.add(id);
   }
   const notCountries = await Promise.all(d.excludeCountries.map(c => titleIndex.wikidataSet('country', c)));
-  const firstYear = new Date().getFullYear() - d.sinceYears + 1;
+  const firstYear = firstYearOf(d.sinceYears);
   return t =>
     t.type === d.type && t.votes >= d.minVotes && (!d.maxVotes || t.votes < d.maxVotes) &&
     (!d.sinceYears || t.year >= firstYear) && (!d.yearFrom || t.year >= d.yearFrom) && (!d.yearTo || t.year <= d.yearTo) &&
@@ -286,7 +291,7 @@ async function fetchIndexList(d, known, exclude) {
 
 // ---- source: latest releases in one language ----
 // Wikipedia's lists for this year and last say which films exist and when they
-// released; our index says which of them are real, rated movies. A film shows
+// released (the page's own release day, else Wikidata's date); our index says which of them are real, rated movies. A film shows
 // up once it has released and has at least 100 IMDb votes.
 async function fetchLatestReleases(d, known, exclude) {
   const year = new Date().getFullYear();
@@ -308,17 +313,17 @@ async function fetchLatestReleases(d, known, exclude) {
   }
   const top = picked.sort((a, b) => b.released.localeCompare(a.released) || b.votes - a.votes).slice(0, d.limit);
   const metas = await enrich(top.map(t => t.id), 'movie', known, i => ({ name: top[i].name, genres: top[i].genres, releaseInfo: String(top[i].year) }));
-  // released: Wikipedia's date where Stremio's metadata has none, so the manager can tell when the
-  // newest title in the row came out.
+  // released: the date the row is sorted by, before the one in Stremio's metadata (often a festival or
+  // another country), so the manager can tell when the newest title in the row came out.
   const dated = i => top[i].released.endsWith('-00') ? {} : { released: top[i].released };
-  return metas.map((m, i) => ({ ...dated(i), ...m, name: top[i].name, releaseInfo: String(top[i].year), imdbRating: String(top[i].rating) }));
+  return metas.map((m, i) => ({ ...m, ...dated(i), name: top[i].name, releaseInfo: String(top[i].year), imdbRating: String(top[i].rating) }));
 }
 
 // ---- source: Stremio's own lists ----
 async function fetchCinemetaList(d, exclude, listYear = new Date().getFullYear()) {
   const filter = d.list === 'year' ? `genre=${listYear}` : d.genre ? `genre=${encodeURIComponent(d.genre)}` : '';
   // The rules of this row. A series counts by the year it started.
-  const firstYear = new Date().getFullYear() - d.sinceYears + 1;
+  const firstYear = firstYearOf(d.sinceYears);
   const yearOf = m => parseInt(m.releaseInfo, 10) || Number(m.year) || 0;
   const passes = m => {
     const year = yearOf(m);
@@ -389,9 +394,11 @@ const NEW_YEAR_ENOUGH = 20;
 const onlyThisYear = d => (d.source === 'cinemeta' && d.list === 'year') || (d.source === 'index' && d.sinceYears === 1);
 const needsLastYear = (d, count, now = new Date()) => onlyThisYear(d) && now.getMonth() < 6 && count < Math.min(NEW_YEAR_ENOUGH, d.limit);
 async function withLastYear(d, metas, known, exclude) {
-  if (d.source === 'index') return fetchIndexList({ ...d, sinceYears: 2 }, known, exclude);
+  // Last year exactly, by yearFrom: "last 2 years" reaches one year further back at this time of year.
+  const lastYear = new Date().getFullYear() - 1, two = { ...d, sinceYears: 0, yearFrom: Math.max(d.yearFrom || 0, lastYear) };
+  if (d.source === 'index') return fetchIndexList(two, known, exclude);
   // Stremio's list takes one year at a time: this year's titles first, then last year's.
-  const before = await fetchCinemetaList({ ...d, sinceYears: d.sinceYears === 1 ? 2 : d.sinceYears }, exclude, new Date().getFullYear() - 1);
+  const before = await fetchCinemetaList(d.sinceYears === 1 ? two : d, exclude, lastYear);
   const have = new Set(metas.map(m => m.id));
   return [...metas, ...before.filter(m => !have.has(m.id))].slice(0, d.limit);
 }
@@ -478,4 +485,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { needsLastYear, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };

@@ -196,10 +196,40 @@ async function politeJson(url, options = {}) {
   }
 }
 
-// The films on one yearly list page that have an IMDb id, with their earliest
-// release date where Wikidata has one: [{ id, date }]. Empty if the page does not exist.
+// The release days in a yearly list page's own tables: Map(article title -> "2026-12-04"). The tables have
+// the month (written downwards, J/A/N/U/A/R/Y) and the day in cells of their own that span several rows,
+// before the film's title. Only whole month names or their usual short forms count ("Maruthi" is a director).
+const MONTHS = ['january', 'february', 'march', 'april', 'may', 'june', 'july', 'august', 'september', 'october', 'november', 'december'];
+const entities = s => String(s).replace(/&#(\d+);/g, (m, n) => String.fromCodePoint(Number(n))).replace(/&quot;/g, '"').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&');
+function releaseDays(html, year) {
+  const out = new Map();
+  for (const part of String(html || '').split(/<table[\s>]/).slice(1)) {
+    let month = 0, day = 0;
+    for (const row of part.split('</table>')[0].split(/<tr[\s>]/).slice(1)) {
+      for (const cell of row.split(/<t[dh][\s>]/).slice(1)) {
+        const film = cell.match(/<i>\s*(?:<b>)?\s*<a href="\/wiki\/[^"]+"[^>]*title="([^"]+)"/);
+        if (film) {
+          const title = entities(film[1]);
+          if (month && day && !out.has(title)) out.set(title, `${year}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`);
+          break;   // the cells after the title are its director, cast and so on
+        }
+        if (cell.includes('<i>')) break;
+        const text = entities(cell.replace(/^[^>]*>/, '').replace(/<[^>]+>/g, '')).replace(/\s/g, '').toLowerCase();
+        const m = text.length >= 3 ? MONTHS.findIndex(name => name === text || text === name.slice(0, 3) || text === name.slice(0, 4)) : -1;
+        if (m >= 0) { month = m + 1; day = 0; }
+        else if (/^\d{1,2}$/.test(text) && Number(text) >= 1 && Number(text) <= 31) day = Number(text);
+      }
+    }
+  }
+  return out;
+}
+
+// The films on one yearly list page that have an IMDb id, with their release date: the day the page itself
+// gives (v1.96.0: the film's release in cinemas, which most films have there), else Wikidata's earliest date.
+// [{ id, date }], date null when neither knows it. Empty if the page does not exist.
 async function crawlFilmList(language, year) {
   const page = `List of ${language} films of ${year}`;
+  const itemOf = new Map(), redirectTo = new Map();   // article title -> Wikidata item; old title -> title
   // 1. Every article the list links to, with its Wikidata item (films, but also actors, directors, studios…).
   const items = new Set();
   let more = {};
@@ -208,9 +238,18 @@ async function crawlFilmList(language, year) {
       format: 'json', action: 'query', generator: 'links', titles: page, gplnamespace: '0', gpllimit: '500',
       prop: 'pageprops', ppprop: 'wikibase_item', redirects: '1', ...more
     }));
-    for (const p of Object.values((j.query || {}).pages || {})) if (p.pageprops && p.pageprops.wikibase_item) items.add(p.pageprops.wikibase_item);
+    for (const p of Object.values((j.query || {}).pages || {})) if (p.pageprops && p.pageprops.wikibase_item) { items.add(p.pageprops.wikibase_item); itemOf.set(p.title, p.pageprops.wikibase_item); }
+    for (const r of (j.query || {}).redirects || []) redirectTo.set(r.from, r.to);
     if (!j.continue) break;
     more = j.continue;
+  }
+  const dayOf = new Map();   // Wikidata item -> the page's release day
+  if (items.size) {
+    const j = await politeJson('https://en.wikipedia.org/w/api.php?' + new URLSearchParams({ action: 'parse', page, prop: 'text', redirects: '1', format: 'json', formatversion: '2' }));
+    for (const [title, date] of releaseDays((j.parse || {}).text, year)) {
+      const item = itemOf.get(title) || itemOf.get(redirectTo.get(title));
+      if (item) dayOf.set(item, date);
+    }
   }
   // 2. Of those, the ones Wikidata gives an IMDb title id: that keeps the films and drops the people.
   const films = new Map();
@@ -222,7 +261,10 @@ async function crawlFilmList(language, year) {
       body: 'query=' + encodeURIComponent(query)
     });
     for (const b of j.results.bindings) {
-      if (/^tt\d+$/.test(b.imdb.value) && !films.has(b.imdb.value)) films.set(b.imdb.value, b.date ? b.date.value.slice(0, 10) : null);
+      if (!/^tt\d+$/.test(b.imdb.value) || films.has(b.imdb.value)) continue;
+      // Wikidata writes "some time in 2026" as 1 January: no date. A real 1 January release is on the page.
+      const known = b.date && !/-01-01/.test(b.date.value) ? b.date.value.slice(0, 10) : null;
+      films.set(b.imdb.value, dayOf.get(b.item.value.split('/').pop()) || known);
     }
   }
   return [...films].map(([id, date]) => ({ id, date }));
@@ -233,14 +275,15 @@ async function wikipediaFilms(language, year, dir = defaultDir()) {
   if (!WIKIPEDIA_LANGUAGES.includes(language)) throw new Error(`no Wikipedia film list for: ${language}`);
   const file = path.join(dir, `wikipedia-films-${language}-${year}.json`);
   const cached = (() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; } })();
-  // This year's list changes daily; last year's occasionally; older ones hardly at all.
+  // This year's list changes daily; last year's too until March (its December films are still being filled in),
+  // then occasionally; older ones hardly at all. A copy of a recent list from before v1.96.0 lacks the page's days.
   const age = new Date().getFullYear() - year;
-  const maxAge = LIST_MAX_AGE_MS * (age <= 0 ? 1 : age === 1 ? 7 : 30);
-  if (cached && Date.now() - Date.parse(cached.fetchedAt) < maxAge) return cached.films;
+  const maxAge = LIST_MAX_AGE_MS * (age <= 0 || (age === 1 && new Date().getMonth() < 3) ? 1 : age === 1 ? 7 : 30);
+  if (cached && (cached.days || age > 1) && Date.now() - Date.parse(cached.fetchedAt) < maxAge) return cached.films;
   try {
     const films = await crawlFilmList(language, year);
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ fetchedAt: new Date().toISOString(), films }));
+    fs.writeFileSync(file, JSON.stringify({ fetchedAt: new Date().toISOString(), days: true, films }));
     return films;
   } catch (e) {
     if (cached) return cached.films;
@@ -260,7 +303,7 @@ function writeMetaStore(store, dir = defaultDir()) {
   fs.writeFileSync(metaStoreFile(dir), JSON.stringify(store));
 }
 
-module.exports = { readMetaStore, writeMetaStore, MIN_VOTES, COUNTRIES, LANGUAGES, PLATFORMS, GENRES, WIKIPEDIA_LANGUAGES, defaultDir, ensureIndex, loadIndex, wikidataSet, wikipediaFilms, summaryOf };
+module.exports = { readMetaStore, writeMetaStore, MIN_VOTES, COUNTRIES, LANGUAGES, PLATFORMS, GENRES, WIKIPEDIA_LANGUAGES, defaultDir, ensureIndex, loadIndex, wikidataSet, wikipediaFilms, releaseDays, summaryOf };
 
 // Run as "node title-index.js build <dir>" by ensureIndex().
 if (require.main === module && process.argv[2] === 'build') {
