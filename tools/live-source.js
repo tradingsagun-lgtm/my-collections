@@ -312,8 +312,8 @@ async function fetchLatestReleases(d, known, exclude) {
 }
 
 // ---- source: Stremio's own lists ----
-async function fetchCinemetaList(d, exclude) {
-  const filter = d.list === 'year' ? `genre=${new Date().getFullYear()}` : d.genre ? `genre=${encodeURIComponent(d.genre)}` : '';
+async function fetchCinemetaList(d, exclude, listYear = new Date().getFullYear()) {
+  const filter = d.list === 'year' ? `genre=${listYear}` : d.genre ? `genre=${encodeURIComponent(d.genre)}` : '';
   // The rules of this row. A series counts by the year it started.
   const firstYear = new Date().getFullYear() - d.sinceYears + 1;
   const yearOf = m => parseInt(m.releaseInfo, 10) || Number(m.year) || 0;
@@ -378,6 +378,21 @@ async function fetchMdblist(d, known) {
   }));
 }
 
+// ---- "this year" rows at the start of a year ----
+// On 1 January a row limited to this year would be empty, and then hold one title, then two. So from
+// January to June, while fewer than NEW_YEAR_ENOUGH titles of the new year meet its rules, such a row
+// takes last year's titles too. Returns true where a row with this many titles needs them.
+const NEW_YEAR_ENOUGH = 20;
+const onlyThisYear = d => (d.source === 'cinemeta' && d.list === 'year') || (d.source === 'index' && d.sinceYears === 1);
+const needsLastYear = (d, count, now = new Date()) => onlyThisYear(d) && now.getMonth() < 6 && count < Math.min(NEW_YEAR_ENOUGH, d.limit);
+async function withLastYear(d, metas, known, exclude) {
+  if (d.source === 'index') return fetchIndexList({ ...d, sinceYears: 2 }, known, exclude);
+  // Stremio's list takes one year at a time: this year's titles first, then last year's.
+  const before = await fetchCinemetaList({ ...d, sinceYears: d.sinceYears === 1 ? 2 : d.sinceYears }, exclude, new Date().getFullYear() - 1);
+  const have = new Set(metas.map(m => m.id));
+  return [...metas, ...before.filter(m => !have.has(m.id))].slice(0, d.limit);
+}
+
 // Fetches the current titles for a definition, in the source's order.
 // previous: the titles from the last refresh, reused where a source needs per-title lookups.
 // excludeIds: ids of the titles in the hand-picked rows, for the "not already in my rows" rule.
@@ -388,10 +403,11 @@ async function fetchList(def, previous = [], excludeIds = [], { spare = 0 } = {}
   d.limit += spare;
   const known = Object.fromEntries(previous.filter(m => m && m.id && m.poster && m.type === d.type).map(m => [m.id, m]));
   const exclude = new Set(excludeIds);
-  const metas = d.source === 'mdblist' ? await fetchMdblist(d, known)
+  let metas = d.source === 'mdblist' ? await fetchMdblist(d, known)
     : d.source === 'index' ? await fetchIndexList(d, known, exclude)
     : d.source === 'wikipedia' ? await fetchLatestReleases(d, known, exclude)
     : await fetchCinemetaList(d, exclude);
+  if (needsLastYear(d, metas.length)) metas = await withLastYear(d, metas, known, exclude);
   if (!metas.length) throw new Error('source returned no titles');
   // metas.matched, when the source can tell: how many titles met the rules in all.
   return metas;
@@ -459,4 +475,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { needsLastYear, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
