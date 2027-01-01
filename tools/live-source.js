@@ -218,7 +218,8 @@ async function enrich(ids, type, known, basic, needDate = false) {
 // ---- source: our own index ----
 // The rules of an index row as a test of one title from the index: true if the title belongs in the row
 // (before the row is cut to its size). Used to fill the row, and on the PC to find a title's best row.
-async function indexFilter(d, exclude = new Set()) {
+// asKept: see wikipediaFilms in title-index.js.
+async function indexFilter(d, exclude = new Set(), { asKept = false } = {}) {
   const inCountry = d.country ? await titleIndex.wikidataSet('country', d.country) : null;
   let inLanguage = d.language ? await titleIndex.wikidataSet('language', d.language) : null;
   // Wikidata is slow to record the language of recent regional films; Wikipedia's
@@ -231,7 +232,7 @@ async function indexFilter(d, exclude = new Set()) {
       inLanguage = new Set(inLanguage);
       // If a list cannot be had at all, this throws and the row keeps its last good titles. Carrying
       // on with Wikidata alone would quietly publish a thinner list, and the PC and GitHub could disagree.
-      for (let y = to; y >= from; y--) for (const film of await titleIndex.wikipediaFilms(d.language, y)) inLanguage.add(film.id);
+      for (let y = to; y >= from; y--) for (const film of await titleIndex.wikipediaFilms(d.language, y, undefined, { asKept })) inLanguage.add(film.id);
     }
   }
   // Several languages: a title counts if it is in any of them.

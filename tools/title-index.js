@@ -270,11 +270,14 @@ async function crawlFilmList(language, year) {
   return [...films].map(([id, date]) => ({ id, date }));
 }
 
+// asKept: take the copy on this PC whatever its age, if there is one (someone is waiting: best-row.js, v1.98.0;
+// reading the lists again takes a minute or more, and the rows' own refresh does it).
 // crawlFilmList, kept for a day; an older copy is used if Wikipedia or Wikidata is unreachable.
-async function wikipediaFilms(language, year, dir = defaultDir()) {
+async function wikipediaFilms(language, year, dir = defaultDir(), { asKept = false } = {}) {
   if (!WIKIPEDIA_LANGUAGES.includes(language)) throw new Error(`no Wikipedia film list for: ${language}`);
   const file = path.join(dir, `wikipedia-films-${language}-${year}.json`);
   const cached = (() => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return null; } })();
+  if (cached && asKept) return cached.films;
   // This year's list changes daily; last year's too until March (its December films are still being filled in),
   // then occasionally; older ones hardly at all. A copy of a recent list from before v1.96.0 lacks the page's days.
   const age = new Date().getFullYear() - year;
