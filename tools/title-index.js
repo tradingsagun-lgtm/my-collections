@@ -120,8 +120,15 @@ async function buildIndex(dir) {
 
 // Makes sure an index under a day old exists, building it if not. If a rebuild
 // fails and an older index exists, that one is kept and used.
+// Asked for by several parts at once, it is built once and they all wait for it (v1.93.0: each started its own
+// download of IMDb's files, over each other).
+const building = new Map();
 function ensureIndex(dir = defaultDir()) {
   if (isFresh(dir)) return Promise.resolve(summaryOf(dir));
+  if (!building.has(dir)) building.set(dir, startBuild(dir).finally(() => building.delete(dir)));
+  return building.get(dir);
+}
+function startBuild(dir) {
   return new Promise((resolve, reject) => {
     execFile(process.execPath, [__filename, 'build', dir], { timeout: 10 * 60 * 1000, maxBuffer: 1e6 }, err => {
       const summary = summaryOf(dir);
