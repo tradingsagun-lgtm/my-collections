@@ -7,7 +7,7 @@
 // catalog/<type>/<row>.json and live-status.json only where something changed.
 const fs = require('fs');
 const path = require('path');
-const { fetchList, signature, titleLine, plainName, rowFiles, normalise, indexFilter } = require('./live-source');
+const { fetchList, signature, titleLine, plainName, withArt, rowFiles, normalise, indexFilter } = require('./live-source');
 
 const root = path.join(__dirname, '..');
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return fallback; } };
@@ -16,7 +16,7 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
   const settings = readJson(path.join(root, 'live-rows.json'), {});
   const { rows = [] } = settings;
   // Rating and year in front of each name, exactly as the PC writes them for the hand-picked rows.
-  const named = m => ({ ...m, name: settings.titleLine !== false ? titleLine(m) : plainName(m.name) });
+  const named = m => ({ ...withArt(m), name: settings.titleLine !== false ? titleLine(m) : plainName(m.name) });
   const shown = list => JSON.stringify(list.map(m => [m.id, m.name]));
   const statusFile = path.join(root, 'live-status.json');
   const status = readJson(statusFile, {});

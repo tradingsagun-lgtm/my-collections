@@ -435,6 +435,16 @@ function titleLine(meta) {
   return [rating > 0 ? `★ ${rating.toFixed(1)}` : '', year || '', plainName(meta.name)].filter(Boolean).join(' · ');
 }
 
+// ---- wide artwork ----
+// The wide picture and the title's logo, for Stremio's Board Spotlight and the preview in Discover.
+// The same addresses Stremio's own Cinemeta sends, built from the IMDb id, so nothing is looked up or stored.
+// Added only on the way out (catalogMetas on the PC, the job on GitHub). A title's own artwork is kept.
+function withArt(meta) {
+  if (!/^tt\d+$/.test(meta.id || '')) return meta;
+  const art = kind => `https://images.metahub.space/${kind}/medium/${meta.id}/img`;
+  return { ...meta, background: meta.background || art('background'), logo: meta.logo || art('logo') };
+}
+
 // ---- rating posters ----
 // The poster with a title's rating drawn on it is made by the job on GitHub
 // (tools/rate-posters.js) and stored under this name. The rating is part of the
@@ -449,4 +459,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
