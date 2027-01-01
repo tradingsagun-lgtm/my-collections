@@ -206,7 +206,7 @@ function releaseDays(html, year) {
   for (const part of String(html || '').split(/<table[\s>]/).slice(1)) {
     let month = 0, day = 0;
     for (const row of part.split('</table>')[0].split(/<tr[\s>]/).slice(1)) {
-      for (const cell of row.split(/<t[dh][\s>]/).slice(1)) {
+      for (const cell of row.split(/<t[dh](?=[\s>])/).slice(1)) {
         const film = cell.match(/<i>\s*(?:<b>)?\s*<a href="\/wiki\/[^"]+"[^>]*title="([^"]+)"/);
         if (film) {
           const title = entities(film[1]);
@@ -279,11 +279,11 @@ async function wikipediaFilms(language, year, dir = defaultDir()) {
   // then occasionally; older ones hardly at all. A copy of a recent list from before v1.96.0 lacks the page's days.
   const age = new Date().getFullYear() - year;
   const maxAge = LIST_MAX_AGE_MS * (age <= 0 || (age === 1 && new Date().getMonth() < 3) ? 1 : age === 1 ? 7 : 30);
-  if (cached && (cached.days || age > 1) && Date.now() - Date.parse(cached.fetchedAt) < maxAge) return cached.films;
+  if (cached && (cached.days === 2 || age > 1) && Date.now() - Date.parse(cached.fetchedAt) < maxAge) return cached.films;
   try {
     const films = await crawlFilmList(language, year);
     fs.mkdirSync(dir, { recursive: true });
-    fs.writeFileSync(file, JSON.stringify({ fetchedAt: new Date().toISOString(), days: true, films }));
+    fs.writeFileSync(file, JSON.stringify({ fetchedAt: new Date().toISOString(), days: 2, films }));
     return films;
   } catch (e) {
     if (cached) return cached.films;
