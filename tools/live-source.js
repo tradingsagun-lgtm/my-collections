@@ -403,12 +403,39 @@ async function withLastYear(d, metas, known, exclude) {
   return [...metas, ...before.filter(m => !have.has(m.id))].slice(0, d.limit);
 }
 
+// ---- the same order and ratings through the week ----
+// Votes come in every day, so "most voted" and "best rated" rows swapped a few neighbours at every refresh, and
+// ratings moved by 0.1. Each time the row and all its genre files were published again: over half of what the
+// public repository grew by (v1.98.0). So within a week (Monday to Sunday, UTC) a refresh keeps the order and the
+// ratings of before: titles that leave go, new ones take the place the source gives them, and a rating that moved
+// by 0.2 or more is shown. The first refresh of a week takes everything as it is. "Newest first" rows keep
+// their ratings only. since: when the row was last refreshed under the same rules; main: the row without its spares.
+const weekOf = t => Math.floor((Date.parse(t) / 864e5 + 3) / 7);
+function steady(metas, previous, since, { keepOrder = true, main = metas.length, now = new Date().toISOString() } = {}) {
+  if (!since || weekOf(since) !== weekOf(now)) return metas;
+  const was = new Map(previous.map(m => [m.id, m]));
+  const held = metas.map(m => {
+    const old = was.get(m.id), a = parseFloat(m.imdbRating), b = old && parseFloat(old.imdbRating);
+    return b > 0 && a > 0 && a !== b && Math.abs(a - b) < 0.15 ? { ...m, imdbRating: old.imdbRating } : m;
+  });
+  if (!keepOrder) return held;
+  const row = held.slice(0, main), here = new Map(row.map(m => [m.id, m]));
+  const out = [...was.keys()].filter(id => here.has(id)).map(id => here.get(id));
+  row.forEach((m, i) => {
+    if (was.has(m.id)) return;
+    let j = i - 1; while (j >= 0 && !out.includes(row[j])) j--;   // after the title before it
+    out.splice(j < 0 ? 0 : out.indexOf(row[j]) + 1, 0, m);
+  });
+  return [...out, ...held.slice(main)];
+}
+
 // Fetches the current titles for a definition, in the source's order.
 // previous: the titles from the last refresh, reused where a source needs per-title lookups.
 // excludeIds: ids of the titles in the hand-picked rows, for the "not already in my rows" rule.
+// since: when `previous` was fetched, if under the same rules (see steady).
 // spare: how many titles to fetch beyond the row's size. This PC keeps a few in hand to fill the
 // places of titles left out because they have been watched; the job on GitHub fetches none.
-async function fetchList(def, previous = [], excludeIds = [], { spare = 0 } = {}) {
+async function fetchList(def, previous = [], excludeIds = [], { spare = 0, since = null } = {}) {
   const d = { ...normalise(def) };
   d.limit += spare; d.spare = spare;
   const known = Object.fromEntries(previous.filter(m => m && m.id && m.poster && m.type === d.type).map(m => [m.id, m]));
@@ -420,7 +447,8 @@ async function fetchList(def, previous = [], excludeIds = [], { spare = 0 } = {}
   if (needsLastYear(d, metas.length)) metas = await withLastYear(d, metas, known, exclude);
   if (!metas.length) throw new Error('source returned no titles');
   // metas.matched, when the source can tell: how many titles met the rules in all.
-  return metas;
+  const byDate = d.sort === 'newest' || d.source === 'wikipedia' || (d.source === 'cinemeta' && d.list === 'year');
+  return Object.assign(steady(metas, previous, since, { keepOrder: !byDate, main: Math.min(metas.length, d.limit - spare) }), { matched: metas.matched });
 }
 
 // Genres offered per type by Stremio's lists, for the manager's form.
@@ -485,4 +513,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };

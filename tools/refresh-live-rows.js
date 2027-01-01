@@ -51,7 +51,7 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
       // Under a Discover entry of our own, a row holds every type; otherwise only the row's own type lives in this file.
       const pinned = (row.pinned || []).filter(m => settings.catalogType || m.type === row.live.type);
       const pinIds = new Set(pinned.map(m => m.id));
-      const found = await fetchList(row.live, before, handPicked);
+      const found = await fetchList(row.live, before, handPicked, { since: status[row.id] && status[row.id].sig === sig ? status[row.id].updatedAt : null });
       const matched = typeof found.matched === 'number' ? found.matched : null;   // how many titles met the rules, where the source can tell
       const metas = [...pinned, ...found.filter(m => !pinIds.has(m.id))].map(named);
       shownIn[row.id] = new Set(metas.map(m => m.id));   // for re-evaluate below
