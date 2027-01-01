@@ -36,7 +36,7 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
   for (const type of folders.filter(t => fs.existsSync(path.join(root, 'catalog', t)))) {
     for (const f of fs.readdirSync(path.join(root, 'catalog', type))) {
       if (liveFiles.has(path.join('catalog', type, f))) continue;
-      for (const m of readJson(path.join(root, 'catalog', type, f), { metas: [] }).metas || []) handPicked.push(m.id);
+      for (const m of readJson(path.join(root, 'catalog', type, f), { metas: [] }).metas || []) handPicked.push((m.behaviorHints && m.behaviorHints.defaultVideoId) || m.id);   // a film that opens its franchise's page counts as the film
     }
   }
 

@@ -274,7 +274,10 @@ async function fetchIndexList(d, known, exclude) {
   // actual release date where Stremio's metadata has one (a title without one goes to the start of its year).
   if (byDate) {
     const date = m => (m.released ? String(m.released).slice(0, 10) : `${m.year}-00-00`);
-    out.sort((a, b) => date(b).localeCompare(date(a)) || b.votes - a.votes);
+    // The spares (this PC only) are put in order by themselves, after the row: mixed in, they made the row
+    // differ from the one GitHub fetches without them (v1.95.0).
+    const newest = (a, b) => date(b).localeCompare(date(a)) || b.votes - a.votes, size = d.limit - (d.spare || 0);
+    out.splice(0, out.length, ...out.slice(0, size).sort(newest), ...out.slice(size).sort(newest));
   }
   const result = out.map(({ year, votes, ...m }) => m);
   result.matched = picked.length;   // how many titles met the rules, before the row was cut to its size
@@ -400,7 +403,7 @@ async function withLastYear(d, metas, known, exclude) {
 // places of titles left out because they have been watched; the job on GitHub fetches none.
 async function fetchList(def, previous = [], excludeIds = [], { spare = 0 } = {}) {
   const d = { ...normalise(def) };
-  d.limit += spare;
+  d.limit += spare; d.spare = spare;
   const known = Object.fromEntries(previous.filter(m => m && m.id && m.poster && m.type === d.type).map(m => [m.id, m]));
   const exclude = new Set(excludeIds);
   let metas = d.source === 'mdblist' ? await fetchMdblist(d, known)
