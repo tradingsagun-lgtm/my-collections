@@ -35,6 +35,7 @@ const FILTERS = {
   // Only for the index source:
   minVotes: [100, 1000, 3000, 5000, 10000, 25000, 100000],   // how well known a title must be
   maxVotes: [0, 5000, 10000, 25000, 100000],            // 0 = no ceiling; a ceiling finds the well rated titles few have seen
+  newSeason: [0, 30, 90, 180, 365],                     // series only: a later season began in the last so many days
   languages: Object.keys(titleIndex.LANGUAGES),
   platforms: Object.keys(titleIndex.PLATFORMS),       // made for or distributed by; not current availability
   indexGenres: titleIndex.GENRES,
@@ -106,6 +107,7 @@ function normalise(def) {
       // At least one of these genres ("Sci-Fi & Fantasy"); "includeGenres" is all of them.
       anyGenres: [...new Set(Array.isArray(def.anyGenres) ? def.anyGenres : [])].filter(g => FILTERS.indexGenres.includes(g)),
       maxVotes: pick(Number(def.maxVotes), FILTERS.maxVotes, 0),
+      newSeason: def.type === 'series' ? pick(Number(def.newSeason), FILTERS.newSeason, 0) : 0,
       platform: pick(def.platform, FILTERS.platforms, ''),   // made for or distributed by this platform
       // ...or by any of these. With both given, a title on any of them counts.
       platforms: [...new Set(Array.isArray(def.platforms) ? def.platforms : [])].filter(p => FILTERS.platforms.includes(p) && p !== def.platform),
@@ -141,6 +143,7 @@ const signature = def => {
 // The rules of a definition in words, e.g. ["last 2 years", "rated 7+"].
 function ruleWords(d) {
   return [
+    d.newSeason ? `a new season in the last ${d.newSeason} days` : '',
     d.sinceYears === 1 ? 'this year only' : d.sinceYears ? `last ${d.sinceYears} years` : '',
     d.yearFrom && d.yearTo ? `${d.yearFrom}–${d.yearTo}` : d.yearFrom ? `from ${d.yearFrom}` : d.yearTo ? `up to ${d.yearTo}` : '',
     d.minRating && d.maxRating ? `rated ${d.minRating}–${d.maxRating}` : d.minRating ? `rated ${d.minRating}+` : d.maxRating ? `rated up to ${d.maxRating}` : '',
@@ -240,10 +243,32 @@ async function enrich(ids, type, known, basic, needDate = false) {
   return metas;
 }
 
-// The release days of the films that have none, from Wikidata: { id: day }.
+// The release days of the titles that have none: { id: day }. Films from Wikidata; series from Stremio's own episode
+// list, the first day of the first season (v1.106.0).
 async function missingDays(metas, type) {
-  const without = type === 'movie' ? metas.filter(m => !m.released).map(m => m.id) : [];
-  return without.length ? titleIndex.releaseDates(without) : {};
+  const without = metas.filter(m => !m.released).map(m => m.id);
+  if (!without.length) return {};
+  if (type === 'movie') return titleIndex.releaseDates(without);
+  const starts = await titleIndex.seasonStarts(without, { first: true });
+  return Object.fromEntries(Object.entries(starts).filter(([, s]) => s[1]).map(([id, s]) => [id, s[1]]));
+}
+
+// The series with a new season, for rows with that rule: { id: { season, day } }. Only series that may still run are
+// asked about, the best known first. Too few answers is an error: the row then keeps its last good titles.
+const MOST_ASKED = 800;
+async function newSeasons(d, test) {
+  await titleIndex.ensureIndex();
+  const thisYear = new Date().getFullYear();
+  const running = titleIndex.loadIndex().filter(t => test(t) && (!t.endYear || t.endYear >= thisYear - 1)).sort((a, b) => b.votes - a.votes).slice(0, MOST_ASKED);
+  const starts = await titleIndex.seasonStarts(running.map(t => t.id));
+  if (Object.keys(starts).length < running.length * 0.8) throw new Error('the episode lists could not be read');
+  return Object.fromEntries(Object.entries(starts).map(([id, s]) => [id, titleIndex.newSeasonOf(s, d.newSeason)]).filter(([, n]) => n));
+}
+// "Season 6 began on 16 Sep 2026." in front of a series' summary.
+const SEASON_NOTE = /^Season \d+ began on \d+ \w+ \d{4}\.\s*/;
+function seasonNote(n, description) {
+  const day = new Date(n.day + 'T00:00:00Z').toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).replace('Sept', 'Sep');
+  return `Season ${n.season} began on ${day}. ${String(description || '').replace(SEASON_NOTE, '')}`.trim();
 }
 
 // ---- what IMDb says of a title ----
@@ -295,7 +320,7 @@ async function indexFilter(d, exclude = new Set(), { asKept = false } = {}) {
   const notCountries = await Promise.all(d.excludeCountries.map(c => titleIndex.wikidataSet('country', c)));
   const firstYear = firstYearOf(d.sinceYears);
   const finer = await finerGenres(d);
-  return t =>
+  const test = t =>
     t.type === d.type && t.votes >= d.minVotes && (!d.maxVotes || t.votes < d.maxVotes) &&
     (!d.sinceYears || t.year >= firstYear) && (!d.yearFrom || t.year >= d.yearFrom) && (!d.yearTo || t.year <= d.yearTo) &&
     (!d.minRating || t.rating >= d.minRating) && (!d.maxRating || t.rating <= d.maxRating) &&
@@ -304,15 +329,19 @@ async function indexFilter(d, exclude = new Set(), { asKept = false } = {}) {
     (!d.runtimeMin || t.runtime >= d.runtimeMin) && (!d.runtimeMax || (t.runtime && t.runtime <= d.runtimeMax)) &&
     (!inCountry || inCountry.has(t.id)) && (!inLanguage || inLanguage.has(t.id)) && (!onPlatform || onPlatform.has(t.id)) && !notCountries.some(s => s.has(t.id)) &&
     !(d.excludeMyRows && exclude.has(t.id));
+  if (!d.newSeason) return test;
+  const began = await newSeasons(d, test);
+  return Object.assign(t => Boolean(began[t.id]) && test(t), { began });
 }
 async function fetchIndexList(d, known, exclude) {
   await titleIndex.ensureIndex();
-  const picked = titleIndex.loadIndex().filter(await indexFilter(d, exclude));
+  const fits = await indexFilter(d, exclude), began = fits.began || {};   // began: the new seasons, with that rule
+  const picked = titleIndex.loadIndex().filter(fits);
   const order = {
     votes: (a, b) => b.votes - a.votes,
     rating: (a, b) => b.rating - a.rating || b.votes - a.votes,
     weighted: (a, b) => weighed(b.rating, b.votes) - weighed(a.rating, a.votes),
-    newest: (a, b) => b.year - a.year || b.votes - a.votes,
+    newest: (a, b) => (began[a.id] && began[b.id] ? began[b.id].day.localeCompare(began[a.id].day) : b.year - a.year) || b.votes - a.votes,
     title: (a, b) => a.name.localeCompare(b.name)
   }[d.sort];
   const top = picked.sort(order).slice(0, d.limit);
@@ -324,7 +353,8 @@ async function fetchIndexList(d, known, exclude) {
   // The index is refreshed daily, so its title and rating are the current ones.
   const finer = Object.entries(await finerGenres(d)), days = byDate ? await missingDays(metas, d.type) : {};
   const out = metas.map((m, i) => {
-    const o = { ...official(m, top[i]), ...(days[m.id] ? { released: days[m.id] } : {}), year: top[i].year, votes: top[i].votes };
+    const o = { ...official(m, top[i]), ...(days[m.id] ? { released: days[m.id] } : {}),
+      ...(began[m.id] ? { released: began[m.id].day, description: seasonNote(began[m.id], m.description) } : {}), year: top[i].year, votes: top[i].votes };
     return { ...o, genres: [...new Set([...o.genres, ...finer.filter(([, s]) => s.has(m.id)).map(([g]) => g)])] };   // so Stremio's genre filter finds it too
   });
   // "Newest first": the index knows only the year, so the titles chosen are put in order of their
@@ -530,9 +560,10 @@ async function fetchList(def, previous = [], excludeIds = [], { spare = 0, since
       metas = metas.map(m => of.has(m.id) ? official(m, of.get(m.id)) : m);
     } catch (e) { /* as the source gave them */ }
   }
-  // Stremio's "new this year" films hold an old one now and then (one of 1993), and come in no clear order (v1.105.0).
-  if (d.source === 'cinemeta' && d.list === 'year' && d.type === 'movie') {
-    const size = d.limit - spare, days = await missingDays(metas, 'movie');
+  // Stremio's "new this year" lists hold an old film now and then (one of 1993), and come in no clear order
+  // (v1.105.0; series too since v1.106.0).
+  if (d.source === 'cinemeta' && d.list === 'year') {
+    const size = d.limit - spare, days = await missingDays(metas, d.type);
     metas = metas.filter(m => parseInt(m.releaseInfo, 10) >= new Date().getFullYear() - 1).map(m => days[m.id] ? { ...m, released: days[m.id] } : m);
     if (!metas.length) throw new Error('source returned no titles');
     if (d.sort === 'source') metas = [...metas.slice(0, size).sort(latestFirst), ...metas.slice(size).sort(latestFirst)];
@@ -620,4 +651,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { placePins, weighed, heldBack, filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { seasonNote, placePins, weighed, heldBack, filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };

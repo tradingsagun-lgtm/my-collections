@@ -205,6 +205,42 @@ async function releaseDates(ids, dir = defaultDir()) {
   return Object.fromEntries(ids.filter(id => known[id] && known[id].d).map(id => [id, known[id].d]));
 }
 
+// ---- when each season of a series began, from Stremio's episode lists (v1.106.0) ----
+// { id: { 1: 'YYYY-MM-DD', 2: ... } }, the first day of each season that has one. Kept in season-starts.json.
+// maxAgeMs: how old an answer may be. first: only the start of the series is wanted, which does not change once known.
+// A series that could not be asked keeps its earlier answer, or is left out.
+async function seasonStarts(ids, { maxAgeMs = 20 * 36e5, first = false, dir = defaultDir() } = {}) {
+  const file = path.join(dir, 'season-starts.json');
+  const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return {}; } };
+  const known = read(), wanted = [...new Set(ids)], fresh = {};
+  const ask = wanted.filter(id => { const k = known[id]; return !k || (!(first && k.s[1]) && Date.now() - Date.parse(k.at) > maxAgeMs); });
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(12, ask.length) }, async () => {
+    while (next < ask.length) {
+      const id = ask[next++];
+      try {
+        const res = await fetch(`https://v3-cinemeta.strem.io/meta/series/${id}.json`, { signal: AbortSignal.timeout(20000) });
+        const { meta } = res.ok ? await res.json() : {};
+        if (!meta || !Array.isArray(meta.videos)) continue;
+        const s = {};
+        for (const v of meta.videos) {
+          const day = String(v.released || v.firstAired || '').slice(0, 10);
+          if (v.season > 0 && /^\d{4}-\d\d-\d\d$/.test(day) && (!s[v.season] || day < s[v.season])) s[v.season] = day;
+        }
+        fresh[id] = { at: new Date().toISOString(), s };
+      } catch (e) { /* its earlier answer stands */ }
+    }
+  }));
+  if (Object.keys(fresh).length) { fs.mkdirSync(dir, { recursive: true }); writeWhole(file, JSON.stringify({ ...read(), ...fresh })); }
+  return Object.fromEntries(wanted.map(id => [id, (fresh[id] || known[id] || {}).s]).filter(([, s]) => s));
+}
+// The latest season after the first that began in the last so many days: { season, day }, or null.
+function newSeasonOf(starts, days, now = Date.now()) {
+  const iso = t => new Date(t).toISOString().slice(0, 10), from = iso(now - days * 864e5), to = iso(now);
+  const late = Object.entries(starts || {}).filter(([n, day]) => n > 1 && day >= from && day <= to).sort((a, b) => b[1].localeCompare(a[1]) || b[0] - a[0])[0];
+  return late ? { season: Number(late[0]), day: late[1] } : null;
+}
+
 // ---- latest releases by language, from Wikipedia's yearly film lists ----
 // Wikipedia keeps a page per language and year ("List of Hindi films of 2026")
 // that editors update as films release. It knows about new regional films long
@@ -340,7 +376,7 @@ function writeMetaStore(store, dir = defaultDir()) {
   writeWhole(metaStoreFile(dir), JSON.stringify(store));
 }
 
-module.exports = { releaseDates, FINER_GENRES, readMetaStore, writeMetaStore, MIN_VOTES, COUNTRIES, LANGUAGES, PLATFORMS, GENRES, WIKIPEDIA_LANGUAGES, defaultDir, ensureIndex, loadIndex, wikidataSet, wikipediaFilms, releaseDays, summaryOf };
+module.exports = { seasonStarts, newSeasonOf, releaseDates, FINER_GENRES, readMetaStore, writeMetaStore, MIN_VOTES, COUNTRIES, LANGUAGES, PLATFORMS, GENRES, WIKIPEDIA_LANGUAGES, defaultDir, ensureIndex, loadIndex, wikidataSet, wikipediaFilms, releaseDays, summaryOf };
 
 // Run as "node title-index.js build <dir>" by ensureIndex().
 if (require.main === module && process.argv[2] === 'build') {
