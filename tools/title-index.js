@@ -45,6 +45,9 @@ const PLATFORMS = {
   'HBO and HBO Max': ['Q65359104', 'Q23633'], Hulu: ['Q1630304'], 'Paramount+': ['Q27903045'], Peacock: ['Q67765302'],
   JioHotstar: ['Q19758675'], SonyLIV: ['Q17021043'], ZEE5: ['Q51328854']
 };
+// IMDb's file names three genres at most, so Dune: Part Two is "Action, Adventure, Drama" there. Wikidata's films of
+// these genres and of their sub-genres (P136, P279) make up for it (v1.105.0).
+const FINER_GENRES = { 'Sci-Fi': 'Q471839', Fantasy: 'Q157394' };
 const GENRES = ['Action', 'Adventure', 'Animation', 'Biography', 'Comedy', 'Crime', 'Documentary', 'Drama', 'Family', 'Fantasy',
   'Film-Noir', 'History', 'Horror', 'Music', 'Musical', 'Mystery', 'Reality-TV', 'Romance', 'Sci-Fi', 'Sport', 'Thriller', 'War', 'Western'];
 
@@ -152,7 +155,7 @@ function loadIndex(dir = defaultDir()) {
 // The IMDb ids of everything Wikidata lists for a country of origin (P495), an
 // original language (P364), or a platform (original broadcaster or distributor). Kept for a week; an older copy is used if Wikidata is down.
 async function wikidataSet(kind, name, dir = defaultDir()) {
-  const found = { country: COUNTRIES, language: LANGUAGES, platform: PLATFORMS }[kind][name];
+  const found = { country: COUNTRIES, language: LANGUAGES, platform: PLATFORMS, genre: FINER_GENRES }[kind][name];
   if (!found) throw new Error(`unknown ${kind}: ${name}`);
   const qids = [].concat(found);
   const qid = qids.join('-');
@@ -162,6 +165,7 @@ async function wikidataSet(kind, name, dir = defaultDir()) {
   try {
     const query = kind === 'platform'
       ? `SELECT DISTINCT ?i WHERE { VALUES ?p { ${qids.map(q => 'wd:' + q).join(' ')} } { ?f wdt:P449 ?p } UNION { ?f wdt:P750 ?p } ?f wdt:P345 ?i . }`
+      : kind === 'genre' ? `SELECT DISTINCT ?i WHERE { ?g wdt:P279* wd:${qid} . ?f wdt:P136 ?g ; wdt:P345 ?i . }`
       : `SELECT DISTINCT ?i WHERE { ?f wdt:${kind === 'country' ? 'P495' : 'P364'} wd:${qid} ; wdt:P345 ?i . }`;
     const res = await fetch('https://query.wikidata.org/sparql?query=' + encodeURIComponent(query),
       { headers: { 'User-Agent': 'stremio-collections (personal use)', Accept: 'application/sparql-results+json' }, signal: AbortSignal.timeout(90000) });
@@ -175,6 +179,30 @@ async function wikidataSet(kind, name, dir = defaultDir()) {
     if (cached) return new Set(cached.ids);
     throw e;
   }
+}
+
+// ---- release days Stremio's metadata does not have, from Wikidata (v1.105.0) ----
+// The earliest day on record for each of these films: { id: 'YYYY-MM-DD' }, only where the day is known. What was
+// asked is kept (release-dates.json), and asked again after a week where there was no answer. Never throws: without
+// dates the films stand at the start of their year, as before.
+async function releaseDates(ids, dir = defaultDir()) {
+  const file = path.join(dir, 'release-dates.json');
+  const read = () => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return {}; } };
+  let known = read();
+  const ask = [...new Set(ids)].filter(id => /^tt\d+$/.test(id) && !(known[id] && (known[id].d || Date.now() - Date.parse(known[id].at) < SET_MAX_AGE_MS)));
+  try {
+    for (let i = 0; i < ask.length; i += 300) {
+      const part = ask.slice(i, i + 300), query = `SELECT ?i (MIN(?d) AS ?day) WHERE { VALUES ?i { ${part.map(id => `"${id}"`).join(' ')} } ?f wdt:P345 ?i ; p:P577/psv:P577 ?v . ?v wikibase:timeValue ?d ; wikibase:timePrecision 11 . } GROUP BY ?i`;
+      const res = await fetch('https://query.wikidata.org/sparql', { method: 'POST', body: 'query=' + encodeURIComponent(query), signal: AbortSignal.timeout(30000),
+        headers: { 'User-Agent': 'stremio-collections (personal use)', Accept: 'application/sparql-results+json', 'Content-Type': 'application/x-www-form-urlencoded' } });
+      if (!res.ok) throw new Error(`Wikidata answered ${res.status}`);
+      const got = new Map((await res.json()).results.bindings.map(b => [b.i.value, b.day.value.slice(0, 10)])), at = new Date().toISOString();
+      known = { ...read(), ...Object.fromEntries(part.map(id => [id, { at, ...(got.has(id) ? { d: got.get(id) } : {}) }])) };
+      fs.mkdirSync(dir, { recursive: true });
+      writeWhole(file, JSON.stringify(known));
+    }
+  } catch (e) { /* as far as it got */ }
+  return Object.fromEntries(ids.filter(id => known[id] && known[id].d).map(id => [id, known[id].d]));
 }
 
 // ---- latest releases by language, from Wikipedia's yearly film lists ----
@@ -312,7 +340,7 @@ function writeMetaStore(store, dir = defaultDir()) {
   writeWhole(metaStoreFile(dir), JSON.stringify(store));
 }
 
-module.exports = { readMetaStore, writeMetaStore, MIN_VOTES, COUNTRIES, LANGUAGES, PLATFORMS, GENRES, WIKIPEDIA_LANGUAGES, defaultDir, ensureIndex, loadIndex, wikidataSet, wikipediaFilms, releaseDays, summaryOf };
+module.exports = { releaseDates, FINER_GENRES, readMetaStore, writeMetaStore, MIN_VOTES, COUNTRIES, LANGUAGES, PLATFORMS, GENRES, WIKIPEDIA_LANGUAGES, defaultDir, ensureIndex, loadIndex, wikidataSet, wikipediaFilms, releaseDays, summaryOf };
 
 // Run as "node title-index.js build <dir>" by ensureIndex().
 if (require.main === module && process.argv[2] === 'build') {

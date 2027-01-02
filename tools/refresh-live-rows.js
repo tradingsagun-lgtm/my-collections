@@ -7,7 +7,7 @@
 // catalog/<type>/<row>.json and live-status.json only where something changed.
 const fs = require('fs');
 const path = require('path');
-const { fetchList, signature, titleLine, plainName, withArt, rowFiles, normalise, indexFilter, heldBack } = require('./live-source');
+const { fetchList, signature, titleLine, plainName, withArt, rowFiles, normalise, indexFilter, heldBack, placePins } = require('./live-source');
 
 const root = path.join(__dirname, '..');
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return fallback; } };
@@ -50,6 +50,12 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
   const shownNow = new Set([...online.values()].flat().map(m => m.id));
   const leftSomewhere = new Set(rows.flatMap(r => { const m = memory[r.id]; return m ? [...(m.left || []), ...(m.out || [])] : []; }).filter(id => !shownNow.has(id)));
 
+  let known = null;   // the index's ratings and votes, read when a row needs them
+  const figuresOf = async () => {
+    if (!known) { const ti = require('./title-index'); await ti.ensureIndex(); known = new Map(ti.loadIndex().map(t => [t.id, t])); }
+    return id => known.get(id);
+  };
+
   for (const row of rows) {
     const sig = signature(row.live);
     // row.dir: rows of the second addon ("My Collections: Explore") are published under explore/.
@@ -66,7 +72,9 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
       const held = heldBack(found, before, memory[row.id], sig, id => leftSomewhere.has(id));
       // As long as the row was, or as its rules say: the spares take the places of titles held back.
       const size = Math.max(before.length, normalise(row.live).limit);
-      const metas = [...pinned, ...found.filter(m => !pinIds.has(m.id) && !held.has(m.id))].slice(0, size).map(named);
+      const rest = found.filter(m => !pinIds.has(m.id) && !held.has(m.id)).slice(0, Math.max(0, size - pinned.length));
+      // pinsPlaced: the picks stand where the row's own order has them, not on top.
+      const metas = (row.pinsPlaced ? placePins(pinned, rest, row.live, await figuresOf()) : [...pinned, ...rest]).slice(0, size).map(named);
       if (!metas.length) throw new Error('no titles to show');
       memory[row.id] = { sig, out: metas.map(m => m.id), left: [...held] };
       shownIn[row.id] = new Set([...metas.map(m => m.id), ...held]);   // for re-evaluate below: never suggest what was left out

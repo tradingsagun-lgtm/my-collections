@@ -33,12 +33,12 @@ const FILTERS = {
   countries: Object.keys(titleIndex.COUNTRIES),
   sort: { source: 'In list order', rating: 'Best rated first', newest: 'Newest first', title: 'Title A–Z' },
   // Only for the index source:
-  minVotes: [100, 1000, 5000, 10000, 25000, 100000],   // how well known a title must be
+  minVotes: [100, 1000, 3000, 5000, 10000, 25000, 100000],   // how well known a title must be
   maxVotes: [0, 5000, 10000, 25000, 100000],            // 0 = no ceiling; a ceiling finds the well rated titles few have seen
   languages: Object.keys(titleIndex.LANGUAGES),
   platforms: Object.keys(titleIndex.PLATFORMS),       // made for or distributed by; not current availability
   indexGenres: titleIndex.GENRES,
-  indexSort: { votes: 'Most voted first', rating: 'Best rated first', newest: 'Newest first', title: 'Title A–Z' },
+  indexSort: { votes: 'Most voted first', rating: 'Best rated first', weighted: 'Best rated first, votes counted', newest: 'Newest first', title: 'Title A–Z' },
   // Only for the latest-releases source:
   releaseLanguages: titleIndex.WIKIPEDIA_LANGUAGES
 };
@@ -172,6 +172,10 @@ function describe(def) {
   return [base, ...ruleWords(d), d.sort !== 'source' ? FILTERS.sort[d.sort].toLowerCase() : ''].filter(Boolean).join(', ');
 }
 
+// "Best rated, votes counted" (v1.105.0): a rating counts as much as there are votes behind it. Every title starts with
+// 25,000 votes of 6.5, so an 8.9 from 19,000 fans stands below an 8.4 from 840,000 people.
+const weighed = (rating, votes) => (votes * rating + 25000 * 6.5) / (votes + 25000);
+
 async function getJson(url) {
   const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`source answered ${res.status}`);
@@ -236,6 +240,12 @@ async function enrich(ids, type, known, basic, needDate = false) {
   return metas;
 }
 
+// The release days of the films that have none, from Wikidata: { id: day }.
+async function missingDays(metas, type) {
+  const without = type === 'movie' ? metas.filter(m => !m.released).map(m => m.id) : [];
+  return without.length ? titleIndex.releaseDates(without) : {};
+}
+
 // ---- what IMDb says of a title ----
 // A title as shown, with its name, year, rating and genres from our index (v1.100.0). Cinemeta often gives the year
 // of release in the United States (Schindler's List 1994, made 1993), so one film had two years in two rows, and
@@ -248,6 +258,12 @@ const official = (m, t) => ({ ...m, ...(t.name ? { name: t.name } : {}), release
 // The rules of an index row as a test of one title from the index: true if the title belongs in the row
 // (before the row is cut to its size). Used to fill the row, and on the PC to find a title's best row.
 // asKept: see wikipediaFilms in title-index.js.
+// For a film row of "any of these genres": Wikidata's films of them beside IMDb's (FINER_GENRES). { genre: Set of ids }
+async function finerGenres(d) {
+  const of = {};
+  if (d.type === 'movie') for (const g of d.anyGenres) if (titleIndex.FINER_GENRES[g]) of[g] = await titleIndex.wikidataSet('genre', g);
+  return of;
+}
 async function indexFilter(d, exclude = new Set(), { asKept = false } = {}) {
   const inCountry = d.country ? await titleIndex.wikidataSet('country', d.country) : null;
   let inLanguage = d.language ? await titleIndex.wikidataSet('language', d.language) : null;
@@ -278,12 +294,13 @@ async function indexFilter(d, exclude = new Set(), { asKept = false } = {}) {
   }
   const notCountries = await Promise.all(d.excludeCountries.map(c => titleIndex.wikidataSet('country', c)));
   const firstYear = firstYearOf(d.sinceYears);
+  const finer = await finerGenres(d);
   return t =>
     t.type === d.type && t.votes >= d.minVotes && (!d.maxVotes || t.votes < d.maxVotes) &&
     (!d.sinceYears || t.year >= firstYear) && (!d.yearFrom || t.year >= d.yearFrom) && (!d.yearTo || t.year <= d.yearTo) &&
     (!d.minRating || t.rating >= d.minRating) && (!d.maxRating || t.rating <= d.maxRating) &&
     d.includeGenres.every(g => t.genres.includes(g)) && !d.excludeGenres.some(g => t.genres.includes(g)) &&
-    (!d.anyGenres.length || d.anyGenres.some(g => t.genres.includes(g))) &&
+    (!d.anyGenres.length || d.anyGenres.some(g => t.genres.includes(g) || (finer[g] && finer[g].has(t.id)))) &&
     (!d.runtimeMin || t.runtime >= d.runtimeMin) && (!d.runtimeMax || (t.runtime && t.runtime <= d.runtimeMax)) &&
     (!inCountry || inCountry.has(t.id)) && (!inLanguage || inLanguage.has(t.id)) && (!onPlatform || onPlatform.has(t.id)) && !notCountries.some(s => s.has(t.id)) &&
     !(d.excludeMyRows && exclude.has(t.id));
@@ -294,6 +311,7 @@ async function fetchIndexList(d, known, exclude) {
   const order = {
     votes: (a, b) => b.votes - a.votes,
     rating: (a, b) => b.rating - a.rating || b.votes - a.votes,
+    weighted: (a, b) => weighed(b.rating, b.votes) - weighed(a.rating, a.votes),
     newest: (a, b) => b.year - a.year || b.votes - a.votes,
     title: (a, b) => a.name.localeCompare(b.name)
   }[d.sort];
@@ -304,14 +322,17 @@ async function fetchIndexList(d, known, exclude) {
     releaseInfo: yearsOf(top[i])
   }), byDate);
   // The index is refreshed daily, so its title and rating are the current ones.
-  const out = metas.map((m, i) => ({ ...official(m, top[i]), year: top[i].year, votes: top[i].votes }));
+  const finer = Object.entries(await finerGenres(d)), days = byDate ? await missingDays(metas, d.type) : {};
+  const out = metas.map((m, i) => {
+    const o = { ...official(m, top[i]), ...(days[m.id] ? { released: days[m.id] } : {}), year: top[i].year, votes: top[i].votes };
+    return { ...o, genres: [...new Set([...o.genres, ...finer.filter(([, s]) => s.has(m.id)).map(([g]) => g)])] };   // so Stremio's genre filter finds it too
+  });
   // "Newest first": the index knows only the year, so the titles chosen are put in order of their
   // actual release date where Stremio's metadata has one (a title without one goes to the start of its year).
   if (byDate) {
-    const date = m => (m.released ? String(m.released).slice(0, 10) : `${m.year}-00-00`);
     // The spares (this PC only) are put in order by themselves, after the row: mixed in, they made the row
     // differ from the one GitHub fetches without them (v1.95.0).
-    const newest = (a, b) => date(b).localeCompare(date(a)) || b.votes - a.votes, size = d.limit - (d.spare || 0);
+    const newest = (a, b) => latestFirst(a, b) || b.votes - a.votes, size = d.limit - (d.spare || 0);
     out.splice(0, out.length, ...out.slice(0, size).sort(newest), ...out.slice(size).sort(newest));
   }
   const result = out.map(({ year, votes, ...m }) => m);
@@ -461,6 +482,29 @@ function steady(metas, previous, since, { keepOrder = true, main = metas.length,
   return [...out, ...held.slice(main)];
 }
 
+// The day a title is placed by in a "newest first" row; one without a day, or with a day still to come
+// (a later country's: these films have been seen and rated), goes to the start of its year.
+const dayOf = m => {
+  const day = m.released ? String(m.released).slice(0, 10) : '';
+  return day && day <= new Date().toISOString().slice(0, 10) ? day : `${parseInt(m.releaseInfo, 10) || '0000'}-00-00`;
+};
+const latestFirst = (a, b) => dayOf(b).localeCompare(dayOf(a));
+
+// Hand-picked titles in a rule-based row, each put where the row's own order has it instead of on top (the row's
+// "pinsPlaced", v1.105.0). pins, found: titles; of(id): { rating, votes } from the index, or undefined.
+// A row with no order of its own to go by keeps them on top.
+function placePins(pins, found, def, of = () => undefined) {
+  const d = normalise(def), f = m => of(m.id) || { rating: parseFloat(m.imdbRating) || 0, votes: 0 };
+  const score = d.source === 'wikipedia' || d.sort === 'newest' || (d.source === 'cinemeta' && d.list === 'year') ? dayOf
+    : d.sort === 'rating' ? m => f(m).rating : d.sort === 'weighted' ? m => weighed(f(m).rating, f(m).votes)
+    : d.source === 'index' && d.sort === 'votes' ? m => f(m).votes : null;
+  if (!score) return [...pins, ...found];
+  const at = pins.map(m => { const s = score(m); return { m, s, i: found.filter(x => score(x) >= s).length }; }).sort((a, b) => a.i - b.i || (a.s < b.s ? 1 : a.s > b.s ? -1 : 0));
+  const out = [];
+  for (let i = 0, k = 0; i <= found.length; i++) { while (k < at.length && at[k].i === i) out.push(at[k++].m); if (i < found.length) out.push(found[i]); }
+  return out;
+}
+
 // Fetches the current titles for a definition, in the source's order.
 // previous: the titles from the last refresh, reused where a source needs per-title lookups.
 // excludeIds: ids of the titles in the hand-picked rows, for the "not already in my rows" rule.
@@ -485,6 +529,13 @@ async function fetchList(def, previous = [], excludeIds = [], { spare = 0, since
       const ids = new Set(metas.map(m => m.id)), of = new Map(titleIndex.loadIndex().filter(t => ids.has(t.id)).map(t => [t.id, t]));
       metas = metas.map(m => of.has(m.id) ? official(m, of.get(m.id)) : m);
     } catch (e) { /* as the source gave them */ }
+  }
+  // Stremio's "new this year" films hold an old one now and then (one of 1993), and come in no clear order (v1.105.0).
+  if (d.source === 'cinemeta' && d.list === 'year' && d.type === 'movie') {
+    const size = d.limit - spare, days = await missingDays(metas, 'movie');
+    metas = metas.filter(m => parseInt(m.releaseInfo, 10) >= new Date().getFullYear() - 1).map(m => days[m.id] ? { ...m, released: days[m.id] } : m);
+    if (!metas.length) throw new Error('source returned no titles');
+    if (d.sort === 'source') metas = [...metas.slice(0, size).sort(latestFirst), ...metas.slice(size).sort(latestFirst)];
   }
   // metas.matched, when the source can tell: how many titles met the rules in all.
   const byDate = d.sort === 'newest' || d.source === 'wikipedia' || (d.source === 'cinemeta' && d.list === 'year');
@@ -569,4 +620,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { heldBack, filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { placePins, weighed, heldBack, filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
