@@ -207,6 +207,9 @@ function detailsDue(m, at, now = Date.now()) {
   if (!m.poster) return age > DAY_MS;
   return recent ? age > 7 * DAY_MS : (!m.description || !(m.genres || []).length || !m.released) && age > 30 * DAY_MS;
 }
+// Two copies of a title's details as one: what the newer has, and the older's where the newer has nothing (an
+// answer without a poster or a summary must not take away the one we had).
+const filled = (older, newer) => ({ ...older, ...Object.fromEntries(Object.entries(newer || {}).filter(([, v]) => v !== undefined && v !== null && v !== '' && !(Array.isArray(v) && !v.length))) });
 async function enrich(ids, type, known, basic, needDate = false) {
   const shared = titleIndex.readMetaStore();
   const metas = new Array(ids.length);
@@ -214,15 +217,14 @@ async function enrich(ids, type, known, basic, needDate = false) {
   for (let i = 0; i < ids.length; i += 8) {
     await Promise.all(ids.slice(i, i + 8).map(async (id, j) => {
       // at: when the details were read; it stays in the store.
-      const { at, ...have } = shared[`${type}:${id}`] || known[id] || {};
+      const { at, ...have } = filled(known[id], shared[`${type}:${id}`]);
       if (have.poster) {
         if (!detailsDue(have, at) && !(needDate && !have.released && !at) || !mayAskAgain()) { metas[i + j] = have; return; }
       }
       try {
         const { meta } = await getJson(`${CINEMETA}/meta/${type}/${id}.json`);
         if (!meta || !meta.name) throw new Error('no metadata');
-        // What the answer leaves out stays as it was.
-        metas[i + j] = { ...have, ...Object.fromEntries(Object.entries(preview({ ...meta, id }, type)).filter(([, v]) => v !== undefined && v !== null)) };
+        metas[i + j] = filled({ poster: `https://images.metahub.space/poster/medium/${id}/img`, ...have }, preview({ ...meta, id }, type));
         fresh[`${type}:${id}`] = { ...metas[i + j], at: new Date().toISOString() };
       } catch (e) {
         metas[i + j] = have.poster ? have : known[id] || { id, type, posterShape: 'poster', poster: `https://images.metahub.space/poster/medium/${id}/img`, ...basic(i + j) };
@@ -550,4 +552,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
