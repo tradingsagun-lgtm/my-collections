@@ -17,7 +17,7 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
   const { rows = [] } = settings;
   // Rating and year in front of each name, exactly as the PC writes them for the hand-picked rows.
   const named = m => ({ ...withArt(m), name: settings.titleLine !== false ? titleLine(m) : plainName(m.name) });
-  const shown = list => JSON.stringify(list.map(m => [m.id, m.name]));
+  const shown = list => JSON.stringify(list.map(m => [m.id, m.name, m.genres]));
   const statusFile = path.join(root, 'live-status.json');
   const status = readJson(statusFile, {});
   let changed = 0, failed = 0;
@@ -55,7 +55,7 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
       const matched = typeof found.matched === 'number' ? found.matched : null;   // how many titles met the rules, where the source can tell
       const metas = [...pinned, ...found.filter(m => !pinIds.has(m.id))].map(named);
       shownIn[row.id] = new Set(metas.map(m => m.id));   // for re-evaluate below
-      const same = shown(before) === shown(metas);   // the same titles, in the same order, with the same labels
+      const same = shown(before) === shown(metas);   // the same titles, in the same order, with the same labels and genres
       if (!same || !status[row.id] || status[row.id].sig !== sig || status[row.id].error) {
         // The row and, with the genre filter on, one file per genre: the same layout the PC writes.
         for (const [name, list] of Object.entries(rowFiles(row.id, metas, settings.genreFilter === true))) {

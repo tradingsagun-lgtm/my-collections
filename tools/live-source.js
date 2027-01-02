@@ -215,6 +215,14 @@ async function enrich(ids, type, known, basic, needDate = false) {
   return metas;
 }
 
+// ---- what IMDb says of a title ----
+// A title as shown, with its name, year, rating and genres from our index (v1.100.0). Cinemeta often gives the year
+// of release in the United States (Schindler's List 1994, made 1993), so one film had two years in two rows, and
+// its genres differ: the filter needs both (IMDb's file names three at most, without Cinemeta's others).
+const yearsOf = t => t.type !== 'series' || t.endYear === t.year ? String(t.year) : `${t.year}–${t.endYear || ''}`;
+const official = (m, t) => ({ ...m, ...(t.name ? { name: t.name } : {}), releaseInfo: yearsOf(t), ...(t.rating ? { imdbRating: String(t.rating) } : {}),
+  genres: [...new Set([...(t.genres || []), ...(m.genres || [])])] });
+
 // ---- source: our own index ----
 // The rules of an index row as a test of one title from the index: true if the title belongs in the row
 // (before the row is cut to its size). Used to fill the row, and on the PC to find a title's best row.
@@ -272,10 +280,10 @@ async function fetchIndexList(d, known, exclude) {
   const byDate = d.sort === 'newest';
   const metas = await enrich(top.map(t => t.id), d.type, known, i => ({
     name: top[i].name, genres: top[i].genres,
-    releaseInfo: d.type !== 'series' || top[i].endYear === top[i].year ? String(top[i].year) : `${top[i].year}–${top[i].endYear || ''}`
+    releaseInfo: yearsOf(top[i])
   }), byDate);
   // The index is refreshed daily, so its title and rating are the current ones.
-  const out = metas.map((m, i) => ({ ...m, name: top[i].name, imdbRating: String(top[i].rating), year: top[i].year, votes: top[i].votes }));
+  const out = metas.map((m, i) => ({ ...official(m, top[i]), year: top[i].year, votes: top[i].votes }));
   // "Newest first": the index knows only the year, so the titles chosen are put in order of their
   // actual release date where Stremio's metadata has one (a title without one goes to the start of its year).
   if (byDate) {
@@ -317,7 +325,7 @@ async function fetchLatestReleases(d, known, exclude) {
   // released: the date the row is sorted by, before the one in Stremio's metadata (often a festival or
   // another country), so the manager can tell when the newest title in the row came out.
   const dated = i => top[i].released.endsWith('-00') ? {} : { released: top[i].released };
-  return metas.map((m, i) => ({ ...m, ...dated(i), name: top[i].name, releaseInfo: String(top[i].year), imdbRating: String(top[i].rating) }));
+  return metas.map((m, i) => ({ ...official(m, top[i]), ...dated(i) }));
 }
 
 // ---- source: Stremio's own lists ----
@@ -412,6 +420,8 @@ async function withLastYear(d, metas, known, exclude) {
 // by 0.2 or more is shown. The first refresh of a week takes everything as it is. "Newest first" rows keep
 // their ratings only. since: when the row was last refreshed under the same rules; main: the row without its spares.
 const weekOf = t => Math.floor((Date.parse(t) / 864e5 + 3) / 7);
+// A rating as shown: the one of before (at `since`) while the week lasts and it moved by less than 0.15.
+const holdRating = (now, before, since, at) => since && weekOf(since) === weekOf(at) && before > 0 && now > 0 && Math.abs(now - before) < 0.15 ? before : now;
 function steady(metas, previous, since, { keepOrder = true, main = metas.length, now = new Date().toISOString() } = {}) {
   if (!since || weekOf(since) !== weekOf(now)) return metas;
   const was = new Map(previous.map(m => [m.id, m]));
@@ -447,6 +457,14 @@ async function fetchList(def, previous = [], excludeIds = [], { spare = 0, since
     : await fetchCinemetaList(d, exclude);
   if (needsLastYear(d, metas.length)) metas = await withLastYear(d, metas, known, exclude);
   if (!metas.length) throw new Error('source returned no titles');
+  // The other two sources: our index's figures for the titles it has (the newest may have too few votes to be in it).
+  if (d.source === 'cinemeta' || d.source === 'mdblist') {
+    try {
+      await titleIndex.ensureIndex();
+      const ids = new Set(metas.map(m => m.id)), of = new Map(titleIndex.loadIndex().filter(t => ids.has(t.id)).map(t => [t.id, t]));
+      metas = metas.map(m => of.has(m.id) ? official(m, of.get(m.id)) : m);
+    } catch (e) { /* as the source gave them */ }
+  }
   // metas.matched, when the source can tell: how many titles met the rules in all.
   const byDate = d.sort === 'newest' || d.source === 'wikipedia' || (d.source === 'cinemeta' && d.list === 'year');
   return Object.assign(steady(metas, previous, since, { keepOrder: !byDate, main: Math.min(metas.length, d.limit - spare) }), { matched: metas.matched });
@@ -514,4 +532,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
