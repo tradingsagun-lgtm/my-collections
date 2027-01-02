@@ -491,6 +491,22 @@ async function fetchList(def, previous = [], excludeIds = [], { spare = 0, since
   return Object.assign(steady(metas, previous, since, { keepOrder: !byDate, main: Math.min(metas.length, d.limit - spare) }), { matched: metas.matched });
 }
 
+// ---- what the PC has left out stays out (the job on GitHub, v1.102.0) ----
+// The job cannot know what has been watched. It used to put those titles back at each run and the PC took them out
+// again, and in a public repository that showed exactly which they were. So the job remembers, in its own cache
+// and never in the repository, what it last wrote in each row (out) and what was taken out since (left).
+// found: what the rules give now; before: the row as published; memory: { sig, out, left } or nothing;
+// elsewhere(id): left out of another row and shown in none. Returns the ids to hold back. With nothing to go by (the
+// first run, new rules, a lost cache) every title the published row lacks is held back until the PC shows it.
+function heldBack(found, before, memory, sig, elsewhere = () => false) {
+  const here = new Set(before.map(m => m.id));
+  if (!here.size) return new Set();
+  if (!memory || memory.sig !== sig) return new Set(found.map(m => m.id).filter(id => !here.has(id)));
+  const held = new Set([...(memory.left || []), ...(memory.out || [])].filter(id => !here.has(id)));
+  for (const m of found) if (!here.has(m.id) && elsewhere(m.id)) held.add(m.id);
+  return held;
+}
+
 // Genres offered per type by Stremio's lists, for the manager's form.
 async function genreOptions() {
   const m = await getJson(`${CINEMETA}/manifest.json`);
@@ -553,4 +569,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { heldBack, filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };

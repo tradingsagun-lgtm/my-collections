@@ -7,7 +7,7 @@
 // catalog/<type>/<row>.json and live-status.json only where something changed.
 const fs = require('fs');
 const path = require('path');
-const { fetchList, signature, titleLine, plainName, withArt, rowFiles, normalise, indexFilter } = require('./live-source');
+const { fetchList, signature, titleLine, plainName, withArt, rowFiles, normalise, indexFilter, heldBack } = require('./live-source');
 
 const root = path.join(__dirname, '..');
 const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch (e) { return fallback; } };
@@ -40,21 +40,36 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
     }
   }
 
+  // What the PC has left out of the rows stays out (heldBack in live-source.js). Kept in the job's cache, which is not
+  // part of the repository; nothing about it may be printed either, as the run's log is public.
+  const SPARE = 25;   // as on the PC: titles in hand to fill the places
+  const memoryFile = path.join(require('./title-index').defaultDir(), 'row-memory.json');
+  const memory = readJson(memoryFile, {});
+  const fileOf = row => path.join(root, row.dir || '', 'catalog', folderOf(row), `${row.id}.json`);
+  const online = new Map(rows.map(r => [r.id, (readJson(fileOf(r), { metas: [] }).metas || [])]));
+  const shownNow = new Set([...online.values()].flat().map(m => m.id));
+  const leftSomewhere = new Set(rows.flatMap(r => { const m = memory[r.id]; return m ? [...(m.left || []), ...(m.out || [])] : []; }).filter(id => !shownNow.has(id)));
+
   for (const row of rows) {
     const sig = signature(row.live);
     // row.dir: rows of the second addon ("My Collections: Explore") are published under explore/.
     const folder = path.join(root, row.dir || '', 'catalog', folderOf(row));
     const file = path.join(folder, `${row.id}.json`);
-    const before = readJson(file, { metas: [] }).metas || [];
+    const before = online.get(row.id);
     try {
       // Pinned picks (hand-picked on the PC) stay on top; the rules fill in below without repeating them.
       // Under a Discover entry of our own, a row holds every type; otherwise only the row's own type lives in this file.
       const pinned = (row.pinned || []).filter(m => settings.catalogType || m.type === row.live.type);
       const pinIds = new Set(pinned.map(m => m.id));
-      const found = await fetchList(row.live, before, handPicked, { since: status[row.id] && status[row.id].sig === sig ? status[row.id].updatedAt : null });
+      const found = await fetchList(row.live, before, handPicked, { spare: SPARE, since: status[row.id] && status[row.id].sig === sig ? status[row.id].updatedAt : null });
       const matched = typeof found.matched === 'number' ? found.matched : null;   // how many titles met the rules, where the source can tell
-      const metas = [...pinned, ...found.filter(m => !pinIds.has(m.id))].map(named);
-      shownIn[row.id] = new Set(metas.map(m => m.id));   // for re-evaluate below
+      const held = heldBack(found, before, memory[row.id], sig, id => leftSomewhere.has(id));
+      // As long as the row was, or as its rules say: the spares take the places of titles held back.
+      const size = Math.max(before.length, normalise(row.live).limit);
+      const metas = [...pinned, ...found.filter(m => !pinIds.has(m.id) && !held.has(m.id))].slice(0, size).map(named);
+      if (!metas.length) throw new Error('no titles to show');
+      memory[row.id] = { sig, out: metas.map(m => m.id), left: [...held] };
+      shownIn[row.id] = new Set([...metas.map(m => m.id), ...held]);   // for re-evaluate below: never suggest what was left out
       const same = shown(before) === shown(metas);   // the same titles, in the same order, with the same labels and genres
       if (!same || !status[row.id] || status[row.id].sig !== sig || status[row.id].error) {
         // The row and, with the genre filter on, one file per genre: the same layout the PC writes.
@@ -99,6 +114,10 @@ const readJson = (file, fallback) => { try { return JSON.parse(fs.readFileSync(f
       console.log(`Re-evaluate: ${(re.titles || []).length} titles checked, ${items.length} with rows to suggest`);
     }
   }
+
+  for (const id of Object.keys(memory)) if (!rows.some(r => r.id === id)) delete memory[id];
+  fs.mkdirSync(path.dirname(memoryFile), { recursive: true });
+  fs.writeFileSync(memoryFile, JSON.stringify(memory));
 
   // Drop status for rows that no longer exist.
   for (const id of Object.keys(status)) if (!rows.some(r => r.id === id)) delete status[id];
