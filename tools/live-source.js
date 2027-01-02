@@ -218,16 +218,17 @@ async function enrich(ids, type, known, basic, needDate = false) {
     await Promise.all(ids.slice(i, i + 8).map(async (id, j) => {
       // at: when the details were read; it stays in the store.
       const { at, ...have } = filled(known[id], shared[`${type}:${id}`]);
-      if (have.poster) {
+      // (One without a poster too: Stremio's metadata has none for some. It is asked for again after a day.)
+      if (have.poster || at) {
         if (!detailsDue(have, at) && !(needDate && !have.released && !at) || !mayAskAgain()) { metas[i + j] = have; return; }
       }
       try {
         const { meta } = await getJson(`${CINEMETA}/meta/${type}/${id}.json`);
         if (!meta || !meta.name) throw new Error('no metadata');
-        metas[i + j] = filled({ poster: `https://images.metahub.space/poster/medium/${id}/img`, ...have }, preview({ ...meta, id }, type));
+        metas[i + j] = filled(have, preview({ ...meta, id }, type));
         fresh[`${type}:${id}`] = { ...metas[i + j], at: new Date().toISOString() };
       } catch (e) {
-        metas[i + j] = have.poster ? have : known[id] || { id, type, posterShape: 'poster', poster: `https://images.metahub.space/poster/medium/${id}/img`, ...basic(i + j) };
+        metas[i + j] = have.poster || at ? have : known[id] || { id, type, posterShape: 'poster', poster: `https://images.metahub.space/poster/medium/${id}/img`, ...basic(i + j) };
       }
     }));
   }
