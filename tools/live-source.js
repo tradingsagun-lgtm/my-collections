@@ -631,7 +631,18 @@ function titleLine(meta) {
 // The wide picture and the title's logo, for Stremio's Board Spotlight and the preview in Discover.
 // The same addresses Stremio's own Cinemeta sends, built from the IMDb id, so nothing is looked up or stored.
 // Added only on the way out (catalogMetas on the PC, the job on GitHub). A title's own artwork is kept.
-function withArt(meta) {
+// Every title goes out through here, in the form Stremio reads: it silently leaves out a title whose release date is
+// only a day ("2026-12-09"), so that row stood empty (found 2 January 2027, v1.106.1). Empty fields are left out.
+function asStremioReads(meta) {
+  const out = Object.fromEntries(Object.entries(meta).filter(([, v]) => v !== null && v !== undefined));
+  if ('released' in out) {
+    const t = Date.parse(/^\d{4}-\d\d-\d\d$/.test(out.released) ? out.released + 'T00:00:00.000Z' : out.released);
+    if (Number.isNaN(t)) delete out.released; else out.released = new Date(t).toISOString();
+  }
+  return out;
+}
+function withArt(given) {
+  const meta = asStremioReads(given);
   if (!/^tt\d+$/.test(meta.id || '')) return meta;
   const art = kind => `https://images.metahub.space/${kind}/medium/${meta.id}/img`;
   return { ...meta, background: meta.background || art('background'), logo: meta.logo || art('logo') };
@@ -651,4 +662,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { seasonNote, placePins, weighed, heldBack, filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { asStremioReads, seasonNote, placePins, weighed, heldBack, filled, detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
