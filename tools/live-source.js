@@ -173,7 +173,7 @@ function describe(def) {
 }
 
 async function getJson(url) {
-  const res = await fetch(url);
+  const res = await fetch(url, { signal: AbortSignal.timeout(20000) });
   if (!res.ok) throw new Error(`source answered ${res.status}`);
   return res.json();
 }
@@ -192,26 +192,44 @@ const preview = (m, type) => ({
 // several rows), and only then the network. basic(i) supplies what to show if
 // Cinemeta has nothing. needDate: also look up titles whose stored copy has no
 // release date, for rows ordered by it.
+// A title is asked for again when its details may have changed (detailsDue, v1.101.0), at most AGAIN_AN_HOUR of
+// them for all rows together, so that it is spread over the refreshes.
+const AGAIN_AN_HOUR = 120, DAY_MS = 864e5;
+let asked = { hour: 0, n: 0 };
+function mayAskAgain() {
+  const hour = Math.floor(Date.now() / 36e5);
+  if (asked.hour !== hour) asked = { hour, n: 0 };
+  return asked.n++ < AGAIN_AN_HOUR;
+}
+function detailsDue(m, at, now = Date.now()) {
+  const age = at ? now - Date.parse(at) : Infinity;
+  const recent = parseInt(m.releaseInfo, 10) >= new Date(now).getFullYear() - 1;   // dates and summaries of new titles are still being filled in
+  if (!m.poster) return age > DAY_MS;
+  return recent ? age > 7 * DAY_MS : (!m.description || !(m.genres || []).length || !m.released) && age > 30 * DAY_MS;
+}
 async function enrich(ids, type, known, basic, needDate = false) {
   const shared = titleIndex.readMetaStore();
-  const usable = m => m && m.poster && (!needDate || m.released);
   const metas = new Array(ids.length);
-  let fetched = 0;
+  const fresh = {};
   for (let i = 0; i < ids.length; i += 8) {
     await Promise.all(ids.slice(i, i + 8).map(async (id, j) => {
-      const have = usable(known[id]) ? known[id] : shared[`${type}:${id}`];
-      if (usable(have)) { metas[i + j] = have; return; }
+      // at: when the details were read; it stays in the store.
+      const { at, ...have } = shared[`${type}:${id}`] || known[id] || {};
+      if (have.poster) {
+        if (!detailsDue(have, at) && !(needDate && !have.released && !at) || !mayAskAgain()) { metas[i + j] = have; return; }
+      }
       try {
         const { meta } = await getJson(`${CINEMETA}/meta/${type}/${id}.json`);
         if (!meta || !meta.name) throw new Error('no metadata');
-        metas[i + j] = shared[`${type}:${id}`] = preview({ ...meta, id }, type);
-        fetched++;
+        // What the answer leaves out stays as it was.
+        metas[i + j] = { ...have, ...Object.fromEntries(Object.entries(preview({ ...meta, id }, type)).filter(([, v]) => v !== undefined && v !== null)) };
+        fresh[`${type}:${id}`] = { ...metas[i + j], at: new Date().toISOString() };
       } catch (e) {
-        metas[i + j] = known[id] || { id, type, posterShape: 'poster', poster: `https://images.metahub.space/poster/medium/${id}/img`, ...basic(i + j) };
+        metas[i + j] = have.poster ? have : known[id] || { id, type, posterShape: 'poster', poster: `https://images.metahub.space/poster/medium/${id}/img`, ...basic(i + j) };
       }
     }));
   }
-  if (fetched) titleIndex.writeMetaStore(shared);
+  if (Object.keys(fresh).length) titleIndex.writeMetaStore({ ...titleIndex.readMetaStore(), ...fresh });   // as it is now: other rows may have added theirs
   return metas;
 }
 
@@ -532,4 +550,4 @@ const isRatedPoster = url => /\/posters\/tt\d+-[\w-]+\.jpg$/.test(url || '');
 // The ordinary poster for a title, by IMDb id.
 const plainPoster = id => `https://images.metahub.space/poster/medium/${id}/img`;
 
-module.exports = { official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };
+module.exports = { detailsDue, official, holdRating, steady, needsLastYear, firstYearOf, enrich, ROW_GENRES, ALL_GENRES, rowFiles, titleLine, plainName, withArt, ratedPosterFile, isRatedPoster, plainPoster, SOURCES, LISTS, LIMITS, FILTERS, normalise, signature, describe, fetchList, genreOptions, indexFilter };

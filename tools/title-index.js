@@ -53,6 +53,12 @@ const GENRES = ['Action', 'Adventure', 'Animation', 'Biography', 'Comedy', 'Crim
 const defaultDir = () => process.env.STREMIO_COLLECTIONS_HOME ? path.join(process.env.STREMIO_COLLECTIONS_HOME, 'index')
   : process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'stremio-collections', 'index')
   : path.join(__dirname, '..', '.index-cache');
+// Whole or not at all, as safe-write.js does (this file must stand on its own).
+function writeWhole(file, text) {
+  fs.writeFileSync(file + '.tmp', text);
+  for (let i = 0; i < 5; i++) try { return fs.renameSync(file + '.tmp', file); } catch (e) { /* being read just now: again */ }
+  fs.writeFileSync(file, text);
+}
 const indexFile = dir => path.join(dir, 'title-index.json');
 
 function download(url, file) {
@@ -112,7 +118,7 @@ async function buildIndex(dir) {
     movies: titles.filter(t => t[1] === 'm').length, series: titles.filter(t => t[1] === 's').length,
     seconds: Math.round((Date.now() - started) / 1000)
   };
-  fs.writeFileSync(indexFile(dir), JSON.stringify(titles));
+  writeWhole(indexFile(dir), JSON.stringify(titles));
   fs.writeFileSync(path.join(dir, 'title-index.summary.json'), JSON.stringify(summary));
   for (const name of Object.keys(FILES)) fs.rmSync(path.join(dir, `${name}.tsv.gz`), { force: true });   // only needed while building
   return summary;
@@ -158,7 +164,7 @@ async function wikidataSet(kind, name, dir = defaultDir()) {
       ? `SELECT DISTINCT ?i WHERE { VALUES ?p { ${qids.map(q => 'wd:' + q).join(' ')} } { ?f wdt:P449 ?p } UNION { ?f wdt:P750 ?p } ?f wdt:P345 ?i . }`
       : `SELECT DISTINCT ?i WHERE { ?f wdt:${kind === 'country' ? 'P495' : 'P364'} wd:${qid} ; wdt:P345 ?i . }`;
     const res = await fetch('https://query.wikidata.org/sparql?query=' + encodeURIComponent(query),
-      { headers: { 'User-Agent': 'stremio-collections (personal use)', Accept: 'application/sparql-results+json' } });
+      { headers: { 'User-Agent': 'stremio-collections (personal use)', Accept: 'application/sparql-results+json' }, signal: AbortSignal.timeout(90000) });
     if (!res.ok) throw new Error(`Wikidata answered ${res.status}`);
     const ids = (await res.json()).results.bindings.map(b => b.i.value).filter(v => /^tt\d+$/.test(v));
     if (!ids.length) throw new Error('Wikidata returned nothing');
@@ -184,7 +190,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function politeJson(url, options = {}) {
   for (let attempt = 1; ; attempt++) {
     await pause(1000);
-    const res = await fetch(url, { ...options, headers: { ...WIKI_AGENT, ...(options.headers || {}) } });
+    const res = await fetch(url, { signal: AbortSignal.timeout(90000), ...options, headers: { ...WIKI_AGENT, ...(options.headers || {}) } });
     const text = await res.text();
     try { return JSON.parse(text); }
     catch (e) {
@@ -303,7 +309,7 @@ function readMetaStore(dir = defaultDir()) {
 }
 function writeMetaStore(store, dir = defaultDir()) {
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(metaStoreFile(dir), JSON.stringify(store));
+  writeWhole(metaStoreFile(dir), JSON.stringify(store));
 }
 
 module.exports = { readMetaStore, writeMetaStore, MIN_VOTES, COUNTRIES, LANGUAGES, PLATFORMS, GENRES, WIKIPEDIA_LANGUAGES, defaultDir, ensureIndex, loadIndex, wikidataSet, wikipediaFilms, releaseDays, summaryOf };
